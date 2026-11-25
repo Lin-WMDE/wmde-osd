@@ -1550,9 +1550,7 @@ impl cosmic::Application for App {
 
                         std::thread::spawn({
                             move || {
-                                if let Ok(helper) =
-                                    cosmic_config::Config::new("fun.wmde.Comp", 1)
-                                {
+                                if let Ok(helper) = cosmic_config::Config::new("fun.wmde.Comp", 1) {
                                     let mut enabled = helper
                                         .get::<TouchpadOverride>("input_touchpad_override")
                                         .unwrap_or_default();
