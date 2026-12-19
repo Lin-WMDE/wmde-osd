@@ -15,6 +15,9 @@ pub static LANG_LOADER: LazyLock<FluentLanguageLoader> =
 /// WMDE: the gettext domain that translates the layout names of xkeyboard-config.
 const XKB_TEXT_DOMAIN: &str = "xkeyboard-config";
 
+/// WMDE: the gettext domain of the prompts of Linux-PAM modules.
+const PAM_TEXT_DOMAIN: &str = "Linux-PAM";
+
 #[derive(RustEmbed)]
 #[folder = "i18n"]
 struct Localizations;
@@ -36,23 +39,50 @@ fn main() {
         .expect("Failed to load languages");
 
     env_logger::init();
-    bind_layout_names();
+    bind_catalogs();
     components::app::main().unwrap();
 }
 
-/// WMDE: the layout names come out of the catalog as UTF-8 whatever the character type of the
+/// WMDE: the strings come out of the catalogs as UTF-8 whatever the character type of the
 /// process, so Cyrillic is never transliterated.
-fn bind_layout_names() {
-    if let Err(why) = gettextrs::bind_textdomain_codeset(XKB_TEXT_DOMAIN, "UTF-8") {
-        log::warn!("could not set the codeset of {XKB_TEXT_DOMAIN}: {why}");
+fn bind_catalogs() {
+    for domain in [XKB_TEXT_DOMAIN, PAM_TEXT_DOMAIN] {
+        if let Err(why) = gettextrs::bind_textdomain_codeset(domain, "UTF-8") {
+            log::warn!("could not set the codeset of {domain}: {why}");
+        }
     }
 }
 
 /// WMDE: a layout description in the language of the session. xkeyboard-config names layouts
 /// in English and ships a gettext catalog for them, the one the keyboard page of Settings
-/// reads. The catalog is read under a locale set for this call only: a process-wide setlocale
-/// would also turn glibc's own messages, such as the errors in the log, into Ukrainian.
+/// reads.
 pub fn layout_description(description: &str) -> String {
+    session_gettext(XKB_TEXT_DOMAIN, description)
+}
+
+/// WMDE: a PAM prompt in the language of the session. polkit-agent-helper-1 never sets a
+/// locale, so Linux-PAM modules prompt in English whatever the locale of the system; the prompt
+/// is looked up in their catalog here. The helper line arrives trimmed, without the trailing
+/// space the catalog keys carry (`"Password: "`), so the key is tried with it too. A prompt the
+/// catalog does not know stays as it came.
+pub fn pam_prompt(prompt: &str) -> String {
+    if prompt.trim().is_empty() {
+        // An empty key would return the header of the catalog.
+        return prompt.to_owned();
+    }
+    for key in [prompt.to_owned(), format!("{prompt} ")] {
+        let translated = session_gettext(PAM_TEXT_DOMAIN, &key);
+        if translated != key {
+            return translated.trim_end().to_owned();
+        }
+    }
+    prompt.to_owned()
+}
+
+/// WMDE: `msgid` of the gettext `domain` in the language of the session. The catalog is read
+/// under a locale set for this call only: a process-wide setlocale would also turn glibc's own
+/// messages, such as the errors in the log, into Ukrainian.
+fn session_gettext(domain: &str, msgid: &str) -> String {
     // SAFETY: the locale object is created from the environment, installed for this thread
     // only, and the previous locale is restored before the object is freed.
     unsafe {
@@ -62,10 +92,10 @@ pub fn layout_description(description: &str) -> String {
             std::ptr::null_mut(),
         );
         if locale.is_null() {
-            return description.to_owned();
+            return msgid.to_owned();
         }
         let previous = libc::uselocale(locale);
-        let translated = gettextrs::dgettext(XKB_TEXT_DOMAIN, description);
+        let translated = gettextrs::dgettext(domain, msgid);
         libc::uselocale(previous);
         libc::freelocale(locale);
         translated

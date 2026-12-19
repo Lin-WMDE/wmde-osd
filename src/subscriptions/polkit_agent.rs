@@ -205,10 +205,19 @@ async fn register_agent(
         subject_details,
     };
 
-    // XXX locale
     let authority = PolkitAuthorityProxy::new(system_connection).await?;
     authority
-        .register_authentication_agent(subject, "en_US", OBJECT_PATH)
+        .register_authentication_agent(subject, &agent_locale(), OBJECT_PATH)
         .await?;
     Ok(())
+}
+
+/// WMDE: polkitd translates the message of an action into the locale the agent registered
+/// with, so it is the locale the session reads messages in, looked up in the POSIX order.
+fn agent_locale() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.is_empty())
+        .unwrap_or_else(|| "C".to_owned())
 }

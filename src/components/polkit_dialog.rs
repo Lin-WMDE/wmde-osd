@@ -131,7 +131,8 @@ impl State {
                     return (None, self.respond(Err(PolkitError::Failed)));
                 }
                 polkit_agent_helper::Event::Request(s, echo) => {
-                    self.password_label = s;
+                    // WMDE: the prompt comes from PAM in English, see `pam_prompt`.
+                    self.password_label = crate::pam_prompt(&s);
                     self.echo = echo;
                 }
                 polkit_agent_helper::Event::ShowError(s) => {
@@ -189,7 +190,7 @@ impl State {
     pub fn view(&self) -> cosmic::Element<'_, Msg> {
         // TODO Allocates on every keypress?
 
-        let placeholder = self.password_label.trim_end_matches(':');
+        let placeholder = self.password_label.trim_end().trim_end_matches(':');
         let mut password_input = if !self.echo {
             widget::secure_input(
                 placeholder,
