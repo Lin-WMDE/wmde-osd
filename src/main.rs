@@ -57,7 +57,7 @@ fn bind_catalogs() {
 /// in English and ships a gettext catalog for them, the one the keyboard page of Settings
 /// reads.
 pub fn layout_description(description: &str) -> String {
-    session_gettext(XKB_TEXT_DOMAIN, description)
+    translate(XKB_TEXT_DOMAIN, description)
 }
 
 /// WMDE: a PAM prompt in the language of the session. polkit-agent-helper-1 never sets a
@@ -66,12 +66,8 @@ pub fn layout_description(description: &str) -> String {
 /// space the catalog keys carry (`"Password: "`), so the key is tried with it too. A prompt the
 /// catalog does not know stays as it came.
 pub fn pam_prompt(prompt: &str) -> String {
-    if prompt.trim().is_empty() {
-        // An empty key would return the header of the catalog.
-        return prompt.to_owned();
-    }
     for key in [prompt.to_owned(), format!("{prompt} ")] {
-        let translated = session_gettext(PAM_TEXT_DOMAIN, &key);
+        let translated = translate(PAM_TEXT_DOMAIN, &key);
         if translated != key {
             return translated.trim_end().to_owned();
         }
@@ -82,7 +78,11 @@ pub fn pam_prompt(prompt: &str) -> String {
 /// WMDE: `msgid` of the gettext `domain` in the language of the session. The catalog is read
 /// under a locale set for this call only: a process-wide setlocale would also turn glibc's own
 /// messages, such as the errors in the log, into Ukrainian.
-fn session_gettext(domain: &str, msgid: &str) -> String {
+fn translate(domain: &str, msgid: &str) -> String {
+    // gettext answers an empty msgid with the catalog header, and gettextrs panics on a NUL.
+    if msgid.trim().is_empty() || msgid.contains('\0') {
+        return msgid.to_owned();
+    }
     // SAFETY: the locale object is created from the environment, installed for this thread
     // only, and the previous locale is restored before the object is freed.
     unsafe {
