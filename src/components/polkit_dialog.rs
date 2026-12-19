@@ -89,7 +89,9 @@ impl State {
                 password: String::new(),
                 password_visible: false,
                 message: None,
-                password_label: String::new(),
+                // WMDE: the helper starts only after the first answer, so the field needs a
+                // label of its own until PAM prompts.
+                password_label: crate::pam_prompt("Password:"),
                 echo: false,
                 text_input_id,
                 sensitive: true,
@@ -134,6 +136,14 @@ impl State {
                     // WMDE: the prompt comes from PAM in English, see `pam_prompt`.
                     self.password_label = crate::pam_prompt(&s);
                     self.echo = echo;
+                    // WMDE: the first hidden prompt is answered with what was entered, so a
+                    // prompt that reaches the dialog wants a new answer.
+                    if !self.sensitive {
+                        self.sensitive = true;
+                        self.password.clear();
+                        let cmd = widget::text_input::focus(self.text_input_id.clone());
+                        return (Some(self), cmd);
+                    }
                 }
                 polkit_agent_helper::Event::ShowError(s) => {
                     self.message = Some(s);

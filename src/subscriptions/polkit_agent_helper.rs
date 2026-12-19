@@ -77,6 +77,18 @@ async fn try_authenticate(
     cookie: &str,
     output: &mut futures::channel::mpsc::Sender<Event>,
 ) -> ControlFlow<bool> {
+    let (sender, mut receiver) = mpsc::channel::<String>(16);
+    let _ = output.send(Event::Responder(Responder { sender })).await;
+
+    // WMDE: the helper starts only once the user has answered. A PAM conversation cut short
+    // counts as a wrong password with pam_faillock, and a socket-activated helper runs as root
+    // and cannot be signalled, so a dialog cancelled before an answer must not have opened one.
+    // The answer goes to the first hidden prompt; a visible prompt does not get it.
+    let Some(answer) = receiver.recv().await else {
+        return ControlFlow::Break(false);
+    };
+    let mut pending = Some(answer);
+
     let mut agent_helper = match AgentHelper::new(pw_name, cookie).await {
         Ok(agent_helper) => agent_helper,
         Err(err) => {
@@ -87,12 +99,20 @@ async fn try_authenticate(
         }
     };
 
-    let (sender, mut receiver) = mpsc::channel::<String>(16);
-    let _ = output.send(Event::Responder(Responder { sender })).await;
-
     loop {
         select! {
-            next = agent_helper.next() => agent_next(next, output).await?,
+            next = agent_helper.next() => {
+                if let Ok(Some(Event::Request(_, echo))) = &next
+                    && let Some(answer) = pending.take()
+                    && !*echo
+                {
+                    responder_next(&answer, &mut agent_helper, output)
+                        .await
+                        .map_break(|_| false)?;
+                    continue;
+                }
+                agent_next(next, output).await?
+            }
             Some(msg) = receiver.recv() =>
                 responder_next(
                     &msg,
