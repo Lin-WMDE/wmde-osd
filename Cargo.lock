@@ -6718,7 +6718,6 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "uzers",
- "xdg",
  "xkb-data",
  "zbus 6.5.0",
 ]

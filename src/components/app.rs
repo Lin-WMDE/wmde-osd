@@ -809,15 +809,16 @@ impl cosmic::Application for App {
             Msg::AudioClient(super::audio::Message::Subscription(message)) => {
                 match self.audio.update(message) {
                     None => Task::none(),
-                    Some(super::audio::Response::SinkVolume(value)) => {
+                    Some(super::audio::Response::SinkVolume(value, sound)) => {
                         // Don't notify the first time we receive volume
                         if self.have_sink_volume {
                             let now = Instant::now();
-                            if now.duration_since(self.sink_last_playback)
-                                > Duration::from_millis(125)
+                            if sound
+                                && now.duration_since(self.sink_last_playback)
+                                    > Duration::from_millis(125)
                             {
                                 self.sink_last_playback = now;
-                                pipewire::play_audio_volume_change();
+                                play_volume_change_sound();
                             }
                             return self.create_indicator(osd_indicator::Params::SinkVolume(value));
                         }
@@ -1743,34 +1744,27 @@ pub fn main() -> iced::Result {
     )
 }
 
-mod pipewire {
-    // Copyright 2023 System76 <info@system76.com>
-    // SPDX-License-Identifier: MPL-2.0
-
-    use std::path::Path;
-    use std::process::Stdio;
-
-    /// Plays an audio file.
-    pub fn play(path: &Path) {
-        let _result = tokio::process::Command::new("pw-play")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .arg("--media-role")
-            .arg("Notification")
-            .arg(path)
-            .spawn();
-    }
-
-    pub fn play_audio_volume_change() {
-        let sounds_dirs = xdg::BaseDirectories::with_prefix("sounds");
-        if let Some(path) = sounds_dirs.find_data_file("freedesktop/stereo/audio-volume-change.oga")
+/// WMDE: the volume change sound is played by the audio server, which looks the sound up
+/// in the sound theme and applies the event switch and the event sound volume.
+fn play_volume_change_sound() {
+    tokio::spawn(async {
+        let mut client = match audio_client::connect().await {
+            Ok(client) => client,
+            Err(why) => {
+                log::warn!("volume change sound: no audio server: {why}");
+                return;
+            }
+        };
+        match client
+            .conn
+            .play_event_sound(audio_client::SoundEvent::VolumeChange, None)
+            .await
         {
-            play(&path);
-            return;
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => log::warn!("volume change sound: {why}"),
+            Err(why) => log::warn!("volume change sound: {why}"),
         }
-        log::error!("Sound file not found in XDG data directories");
-    }
+    });
 }
 
 fn min_width_and_height(

@@ -73,12 +73,17 @@ impl Nodes {
 }
 
 pub enum Response {
-    SinkVolume(NodeVolume),
+    /// WMDE: the default sink's value, and whether it is a volume step that sounds: the
+    /// volume of the same device moved and the output is not muted. Mute, unmute and a
+    /// switch to another device show the indicator in silence.
+    SinkVolume(NodeVolume, bool),
     SourceVolume(NodeVolume),
 }
 
 impl Model {
     pub fn update(&mut self, event: audio_client::Event) -> Option<Response> {
+        let sink_volume_event = matches!(event, audio_client::Event::NodeVolume(node_id, ..)
+            if self.sinks.active == Some(NodeId(node_id)));
         match event {
             audio_client::Event::NodeMute(node_id, mute) => {
                 let node_id = NodeId(node_id);
@@ -126,8 +131,12 @@ impl Model {
         }
 
         // One event touches one direction, so at most one of these fires.
+        let previous = self.sinks.reported;
         if let Some(value) = self.sinks.changed() {
-            return Some(Response::SinkVolume(value));
+            let sound = sink_volume_event
+                && !value.mute
+                && previous.is_some_and(|previous| previous.volume != value.volume);
+            return Some(Response::SinkVolume(value, sound));
         }
         self.sources.changed().map(Response::SourceVolume)
     }
@@ -154,7 +163,7 @@ mod tests {
 
     fn sink(response: Option<Response>) -> Option<(u32, bool)> {
         match response {
-            Some(Response::SinkVolume(v)) => Some((v.volume, v.mute)),
+            Some(Response::SinkVolume(v, _)) => Some((v.volume, v.mute)),
             _ => None,
         }
     }
@@ -214,6 +223,47 @@ mod tests {
             sink(model.update(Event::NodeVolume(SINK, 60, None))),
             Some((60, false))
         );
+    }
+
+    fn sound(response: Option<Response>) -> bool {
+        matches!(response, Some(Response::SinkVolume(_, true)))
+    }
+
+    #[test]
+    fn subscribing_is_silent() {
+        let mut model = Model::default();
+        for event in [
+            Event::Node(SINK, node(true)),
+            Event::DefaultSink(SINK),
+            Event::NodeVolume(SINK, 55, None),
+        ] {
+            assert!(model.update(event).is_none());
+        }
+        assert!(!sound(model.update(Event::NodeMute(SINK, false))));
+    }
+
+    #[test]
+    fn a_volume_step_sounds() {
+        let mut model = connected();
+        assert!(sound(model.update(Event::NodeVolume(SINK, 60, None))));
+        assert!(sound(model.update(Event::NodeVolume(SINK, 55, None))));
+    }
+
+    #[test]
+    fn mute_unmute_and_a_muted_step_are_silent() {
+        let mut model = connected();
+        assert!(!sound(model.update(Event::NodeMute(SINK, true))));
+        assert!(!sound(model.update(Event::NodeVolume(SINK, 60, None))));
+        assert!(!sound(model.update(Event::NodeMute(SINK, false))));
+    }
+
+    #[test]
+    fn switching_the_default_is_silent() {
+        let mut model = connected();
+        model.update(Event::Node(3, node(true)));
+        model.update(Event::NodeVolume(3, 90, None));
+        model.update(Event::NodeMute(3, false));
+        assert!(!sound(model.update(Event::DefaultSink(3))));
     }
 
     #[test]
