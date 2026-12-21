@@ -158,6 +158,7 @@ mod tests {
             device_id: None,
             card_profile_device: None,
             is_sink,
+            label: String::new(),
         }
     }
 
