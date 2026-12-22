@@ -6,6 +6,7 @@ use crate::fl;
 use crate::subscriptions::polkit_agent::PolkitError;
 use crate::subscriptions::polkit_agent_helper;
 use cosmic::iced::event::{PlatformSpecific, wayland};
+use cosmic::iced::keyboard::{self, Key, key::Named};
 use cosmic::iced::platform_specific::shell::commands::layer_surface::{
     KeyboardInteractivity, Layer, destroy_layer_surface,
 };
@@ -38,6 +39,8 @@ pub enum Msg {
     Agent(polkit_agent_helper::Event),
     Authenticate,
     Cancel,
+    /// WMDE: Escape pressed on this surface.
+    Escape(SurfaceId),
     Layer(wayland::LayerEvent),
     Password(String),
     Sent(bool),
@@ -179,6 +182,11 @@ impl State {
                 }
             }
             Msg::Cancel => return (None, self.cancel()),
+            Msg::Escape(id) => {
+                if id == self.id {
+                    return (None, self.cancel());
+                }
+            }
             Msg::Password(password) => {
                 self.password = password;
             }
@@ -258,14 +266,88 @@ impl State {
 
     pub fn subscription(&self) -> Subscription<Msg> {
         Subscription::batch([
-            iced::event::listen_with(|e, _status, _id| match e {
-                iced::Event::PlatformSpecific(PlatformSpecific::Wayland(
-                    wayland::Event::Layer(e, ..),
-                )) => Some(Msg::Layer(e)),
-                _ => None,
-            }),
+            iced::event::listen_with(on_event),
             polkit_agent_helper::subscription(&self.params.pw_name, &self.params.cookie)
                 .map(Msg::Agent),
         ])
+    }
+}
+
+/// WMDE: Escape counts whether or not the password field has taken it. The dialog listens for
+/// it itself: the cancel of the whole OSD also comes when a layer loses focus, which must not
+/// close a password dialog.
+fn on_event(event: iced::Event, _status: iced::event::Status, id: SurfaceId) -> Option<Msg> {
+    match event {
+        iced::Event::PlatformSpecific(PlatformSpecific::Wayland(wayland::Event::Layer(e, ..))) => {
+            Some(Msg::Layer(e))
+        }
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Msg::Escape(id)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmic::iced::event::Status;
+
+    type Answer = oneshot::Receiver<Result<(), PolkitError>>;
+
+    fn dialog() -> (State, SurfaceId, Answer) {
+        let (sender, receiver) = oneshot::channel();
+        let id = SurfaceId::unique();
+        let params = Params {
+            pw_name: "user".into(),
+            action_id: String::new(),
+            message: String::new(),
+            icon_name: None,
+            details: HashMap::new(),
+            cookie: String::new(),
+            response_sender: Arc::new(Mutex::new(Some(sender))),
+        };
+        (State::new::<()>(id, params).0, id, receiver)
+    }
+
+    fn escape(id: SurfaceId, status: Status) -> Option<Msg> {
+        let key = Key::Named(Named::Escape);
+        on_event(
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Escape),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::empty(),
+                text: None,
+                repeat: false,
+            }),
+            status,
+            id,
+        )
+    }
+
+    /// The same answer to polkit as from the Cancel button, not a failed attempt.
+    #[test]
+    fn escape_cancels_like_the_button() {
+        for status in [Status::Ignored, Status::Captured] {
+            let (state, id, mut answer) = dialog();
+            let (state, _) = state.update(escape(id, status).unwrap());
+            assert!(state.is_none());
+            assert!(matches!(answer.try_recv(), Ok(Err(PolkitError::Cancelled))));
+        }
+
+        let (state, _, mut answer) = dialog();
+        assert!(state.update(Msg::Cancel).0.is_none());
+        assert!(matches!(answer.try_recv(), Ok(Err(PolkitError::Cancelled))));
+    }
+
+    #[test]
+    fn escape_on_another_surface_leaves_the_dialog() {
+        let (state, _, mut answer) = dialog();
+        let (state, _) = state.update(escape(SurfaceId::unique(), Status::Ignored).unwrap());
+        assert!(state.is_some());
+        assert!(answer.try_recv().is_err());
     }
 }
